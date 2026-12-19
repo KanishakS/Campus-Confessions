@@ -1,5 +1,4 @@
-const MODERATION_UNAVAILABLE_REASON =
-  'Moderation is unavailable right now. Please try again in a moment.';
+const MODERATION_TIMEOUT_MS = 4000;
 const SEXUAL_CONTENT_REASON =
   'Sexual content is not allowed. Keep it respectful.';
 
@@ -602,6 +601,9 @@ export async function moderateContent(text) {
     return { allowed: true, reason: '' };
   }
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), MODERATION_TIMEOUT_MS);
+
   try {
     const response = await fetch('/api/moderate', {
       method: 'POST',
@@ -609,24 +611,35 @@ export async function moderateContent(text) {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ text }),
+      signal: controller.signal,
     });
 
+    if (response.status === 503 || !response.ok) {
+      console.warn(
+        `Moderation API unavailable (status ${response.status}); proceeding with local filter verdict.`,
+      );
+      return { allowed: true, reason: '' };
+    }
+
     const data = await response.json().catch(() => null);
-    if (!response.ok || !data || typeof data.allowed !== 'boolean') {
-      return {
-        allowed: false,
-        reason: data?.reason || MODERATION_UNAVAILABLE_REASON,
-      };
+    if (!data || typeof data.allowed !== 'boolean') {
+      console.warn(
+        'Moderation API returned an unexpected payload; proceeding with local filter verdict.',
+      );
+      return { allowed: true, reason: '' };
     }
 
     return {
       allowed: data.allowed,
       reason: data.reason || '',
     };
-  } catch {
-    return {
-      allowed: false,
-      reason: MODERATION_UNAVAILABLE_REASON,
-    };
+  } catch (err) {
+    console.warn(
+      'Moderation API request failed or timed out; proceeding with local filter verdict.',
+      err?.name === 'AbortError' ? 'Timeout after 4000ms' : err?.message || err,
+    );
+    return { allowed: true, reason: '' };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
